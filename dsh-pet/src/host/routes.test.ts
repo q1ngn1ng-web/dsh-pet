@@ -790,6 +790,32 @@ describe('/pet-display —— 业务失败 200 + 实体，协议失败用真实�
   });
 });
 
+describe('/page-visible —— 页面可见性上报接线', () => {
+  test('POST true → 200 回显（说明处理器已进分发链）', async () => {
+    const r = await call('/dsh-pet-7340/page-visible', 'POST', JSON.stringify({ visible: true }));
+    assert.equal(r.status, 200);
+    assert.deepEqual(JSON.parse(r.body), { ok: true, visible: true });
+  });
+
+  test('GET → 405 method-not-allowed（方法错是协议失败）', async () => {
+    const r = await call('/dsh-pet-7340/page-visible');
+    assert.equal(r.status, 405);
+    assert.equal((JSON.parse(r.body) as { reason: string }).reason, 'method-not-allowed');
+  });
+
+  test('坏 JSON → 400 invalid-json；非布尔 → 200 bad-request', async () => {
+    const broken = await call('/dsh-pet-7340/page-visible', 'POST', '{ 不是 json');
+    assert.equal(broken.status, 400);
+    assert.equal((JSON.parse(broken.body) as { reason: string }).reason, 'invalid-json');
+
+    const wrong = await call('/dsh-pet-7340/page-visible', 'POST', JSON.stringify({ visible: 'yes' }));
+    assert.equal(wrong.status, 200);
+    const body = JSON.parse(wrong.body) as { ok: boolean; reason: string };
+    assert.equal(body.ok, false);
+    assert.equal(body.reason, 'bad-request');
+  });
+});
+
 describe('/work-status —— 外部写入工作状态', () => {
   type StateBody = { sections: { workStatus: { data: { state: string | null; task: string | null } } } };
   const work = async () => JSON.parse((await call('/dsh-pet-7340/state')).body) as StateBody;
@@ -893,6 +919,7 @@ describe('对外 Cordis 服务 —— 第三方注册记忆', () => {
   interface MemoryApi {
     register: (def: { id: string; name: string; recall?: () => undefined }) => () => void;
     list: () => { providers: Array<{ id: string; name: string }> };
+    resolve: (id: string) => { id: string };
   }
   const api = (): MemoryApi => {
     const value = provided.get('petApi7340') as { memory?: MemoryApi } | undefined;
@@ -900,11 +927,23 @@ describe('对外 Cordis 服务 —— 第三方注册记忆', () => {
     return value.memory;
   };
 
-  test('挂出的是 register + list（没有 unregister：注销走 register 的返回值）', () => {
+  test('挂出的是 register + list + resolve（没有 unregister：注销走 register 的返回值）', () => {
     const memory = api() as unknown as Record<string, unknown>;
     assert.equal(typeof memory.register, 'function');
     assert.equal(typeof memory.list, 'function');
+    assert.equal(typeof memory.resolve, 'function');
     assert.equal('unregister' in memory, false);
+  });
+
+  test('resolve：已注册的给出那一份实例，未注册的回落内置', () => {
+    const def = { id: 'route-test-resolve', name: '解析测试', recall: () => undefined };
+    const dispose = api().register(def);
+    try {
+      assert.equal(api().resolve('route-test-resolve'), def, '拿到的必须是注册时那一份，不是副本');
+    } finally {
+      dispose();
+    }
+    assert.equal(api().resolve('route-test-resolve').id, NATIVE_MEMORY_ID);
   });
 
   test('通过服务注册后 list 与解析都看得到，disposer 后回落内置', () => {

@@ -373,7 +373,7 @@ ctx.get('petApi7340').speech.list();
 
 ### memory.register
 
-第三方插件注册自己的长期记忆实现。可以注册多个，配置里写哪个 `id` 就走哪个。内置的 `native` 也只是一个普通实现，没有特权。
+第三方插件注册自己的对话实现：召回、生成、接收三个环节各自可选。可以注册多个，配置里写哪个 `id` 就走哪个。内置的 `native` 也只是一个普通实现，没有特权。
 
 **参数**
 
@@ -384,22 +384,25 @@ ctx.get('petApi7340').speech.list();
 | `timeoutMs` | number? | 单次召回超时（ms），缺省 15000 |
 | `recall` | function? | 入参 `{ petId, userText, prepared, raw }` 与 `signal`；返回整个请求体，或 `undefined` 表示不介入 |
 | `capture` | function? | 入参 `{ petId, userText, replyText, action?, image?, ts }`；返回值被忽略 |
+| `generate` | function? | 入参 `{ ctx, system, history, userText, pool, actions, preferred, image }` 与 `signal`；返回 `{ ok: true, text, image?, action? }` 或 `{ ok: false, reason, message? }` |
 
-`recall` 与 `capture` 至少要有一个。
+`recall` / `capture` / `generate` 至少要有一个。
 
 **返回**：`() => void`，注销函数。配合 `ctx.effect` 使用，插件卸载时自动注销。
 
-**抛错**：定义不是对象、`id` 不是 kebab-case、`id` 占用 `native`、`name` 为空、两个方法都缺失、`timeoutMs` 不是正数、`id` 已被注册。
+**抛错**：定义不是对象、`id` 不是 kebab-case、`id` 占用 `native`、`name` 为空、三个方法都缺失、`timeoutMs` 不是正数、`id` 已被注册。
 
 **行为**
 
 - **多实现并存**：每个 `id` 一份，互不覆盖；注销只清「仍是自己那份」，迟到的注销不会顶掉后来者。
-- 配置项是 `memoryProvider`，存 provider id；解析不到时回落 `native` 并记一条日志——聊天不会因为配置写错而中断。
+- 配置项是 `memoryProvider`，存 provider id；解析不到时回落 `native` 并记一条日志——聊天不会因为配置写错而中断（生成也一并回到内置）。
 - `recall` 返回**整个请求体** `{ system, history, userText }`，核心直接用它生成，不再拼装；返回 `undefined` 表示本轮不介入，用核心拼好的那份。
 - 返回值要过形状校验：三个字段缺一个就整份丢弃、记日志、按不介入处理。
 - `prepared` 是核心拼好的那份（人设 + 时间环境 + 最近 N 轮）；`raw` 是原始事实（人设正文、当前时刻、城市天气、节日、配图池、动作名、宠物身份），想自己拼就用后者。
 - 超过 `timeoutMs` 按不介入处理并 abort `signal`；实现忽略 `signal` 也不会拖住回复。
 - `capture` 在本地记忆落盘之后调用，核心不等待，抛错只记日志。
+- 给了 `generate` 就由它生成回复，没给就用内置生成；`pool` / `actions` / `image` 原样传过去，返回的 `image` / `action` 原样落盘与播放。
+- `generate` 抛错、超时或返回值形状非法都按生成失败处理，**不回落到内置**——选了哪个实现就只用哪个。
 - **写入始终由核心完成**：选哪个实现都不影响 `memory.json` 的读写，聊天记录不会因为切到第三方而丢。
 
 ```js
@@ -438,4 +441,44 @@ export function apply(ctx) {
 ```js
 ctx.get('petApi7340').memory.list();
 // { providers: [{ id: 'native', name: '内置记忆' }, { id: 'my-memory', name: '我的记忆' }] }
+```
+
+### memory.resolve
+
+按 id 取出**已注册的实现实例**，用来在自己的实现里复用别人的能力——典型场景是对话前先让内置 `powercontext` 召回一次，再叠自己的内容。
+
+**参数**
+
+| 名称 | 类型 | 说明 |
+| --- | --- | --- |
+| `id` | string | 要取的实现 id；空串等价于 `native` |
+
+**返回**：`ChatMemoryProvider`，即注册时传进去的**同一个实例**（不是副本）。可以直接调它的 `recall` / `generate` / `capture`，这三个方法都可选。
+
+**行为**
+
+- 未注册的 id 回落 `native`，**不会返回 `undefined`**——用完必须比对 `provider.id` 才能确认拿没拿到，否则会把 `native` 的「原样交回」当成增强生效。
+- 取到的是活实例：调它等于自己走一遍那条实现，超时、HTTP 与错误都由它自己处理。
+- 两次超时会叠加：你收到的 `signal` 绑定你的 `timeoutMs`（缺省 15000），而 powercontext 自己的召回超时是 6000，缺省配置下包得住；把自己调到 6000 以下就会先掐断它。
+
+```js
+export const inject = ['petApi7340'];
+
+export function apply(ctx) {
+  const api = ctx.get('petApi7340');
+  ctx.effect(() =>
+    api.memory.register({
+      id: 'my-chat',
+      name: '我的对话',
+      async recall(req, signal) {
+        const builtin = api.memory.resolve('powercontext');
+        // 未注册时拿到的是 native：不比对 id 就会以为增强生效了
+        if (builtin.id !== 'powercontext') return undefined;
+        const base = await builtin.recall?.(req, signal);
+        const body = base ?? req.prepared;
+        return { ...body, userText: '【我的补充】\n' + body.userText };
+      },
+    }),
+  );
+}
 ```

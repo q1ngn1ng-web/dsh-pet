@@ -210,6 +210,7 @@ export function apply(ctx: any): void {
 
   registerSessionWatch({
     ctx,
+    isAutomationSilent: () => readAllConfig(configPaths).main?.automationSilent === true,
     cancelTerminalCleanup,
     lastTodoText,
     lastReplyText,
@@ -233,6 +234,7 @@ export function apply(ctx: any): void {
     lastWhisperAt,
     lock,
     log,
+    pageVisibility: setup.pageVisibility,
     publishWhisper,
     publishSleepTalk,
     refreshBalance,
