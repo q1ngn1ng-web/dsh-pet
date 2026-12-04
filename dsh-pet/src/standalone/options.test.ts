@@ -13,10 +13,35 @@ import { configPathsFor, describePets, parseArgs } from './options.ts';
 import { DEFAULT_STANDALONE_PORT } from './server.ts';
 
 describe('parseArgs —— 独立模式的命令行契约', () => {
-  test('无参数：默认端口、不体检、不打印用法', () => {
+  test('无参数：默认端口、不体检、不打印用法、不强制本地 home', () => {
     const parsed = parseArgs([]);
     assert.ok('options' in parsed);
-    assert.deepEqual(parsed.options, { port: DEFAULT_STANDALONE_PORT, check: false, help: false });
+    assert.deepEqual(parsed.options, {
+      port: DEFAULT_STANDALONE_PORT,
+      check: false,
+      help: false,
+      local: false,
+    });
+  });
+
+  test('--local 与 --home 是两种不同的选法，各自独立解析', () => {
+    const local = parseArgs(['--local']);
+    const flag = parseArgs(['--home', 'D:\\pet-data']);
+    const equals = parseArgs(['--home=D:\\pet-data']);
+    assert.ok('options' in local && 'options' in flag && 'options' in equals);
+    assert.equal(local.options.local, true);
+    assert.equal(local.options.home, undefined);
+    assert.equal(flag.options.home, 'D:\\pet-data');
+    assert.equal(equals.options.home, 'D:\\pet-data');
+    assert.equal(flag.options.local, false);
+  });
+
+  test('--home 缺值 → error（不把下一个参数当目录吃掉）', () => {
+    for (const argv of [['--home'], ['--home='], ['--home=   ']]) {
+      const parsed = parseArgs(argv);
+      assert.ok('error' in parsed, JSON.stringify(argv));
+      assert.match(parsed.error, /--home/);
+    }
   });
 
   test('--port 的两种写法等价', () => {

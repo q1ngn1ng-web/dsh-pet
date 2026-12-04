@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { flattenPetList, readAllConfig } from '../host/config.ts';
-import { dshHomeDir, packageRoot } from '../host/helper-process.ts';
+import { dshHomeDir, packageRoot, resolveElectronPath } from '../host/helper-process.ts';
 import { apply } from '../host/index.ts';
 import { defaultLog, setDefaultLogger } from '../host/log-file.ts';
 import { runCheck, packageVersion } from './check.ts';
@@ -21,13 +21,18 @@ import { writeStandaloneRuntime } from './runtime-state.ts';
 import { createStandaloneContext, type RegisteredRoute, type StandaloneLogger } from './context.ts';
 import { createStandaloneLogger } from './logger.ts';
 import { configPathsFor, describePets, isDesktopVisible, parseArgs, USAGE } from './options.ts';
+import { describeHomeSource, prepareHome, type HomeSource } from './home.ts';
 import { listenStandaloneServer } from './server.ts';
 import { serviceLabel } from './services.ts';
 import { ROUTE_SEGMENT } from '../shared/constants.ts';
 
 /** 启动独立模式：先起服务拿到端口，再 apply。 */
-async function run(logger: StandaloneLogger, options: { port: number }): Promise<void> {
-  const home = dshHomeDir();
+async function run(
+  logger: StandaloneLogger,
+  options: { port: number },
+  home: string,
+  homeSource: HomeSource,
+): Promise<void> {
   const paths = configPathsFor(packageRoot, home);
 
   // 包内默认配置缺失时宿主半侧每个请求都会失败，先给可操作的诊断。
@@ -134,6 +139,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     `  插件        dsh-pet@${packageVersion(packageRoot)}  ${packageRoot}`,
     `  路由        http://127.0.0.1:${server.port}${ROUTE_SEGMENT}/`,
     `  配置        ${configSource}`,
+    `  数据目录    ${home}（${describeHomeSource(homeSource)}）`,
     `  宠物        ${describePets(pets)}`,
     desktopVisible.length === 0
       ? '  桌面小窗    0 只：display 需要 desktop 或 both 才会出现透明小窗（服务仍在运行）'
@@ -168,12 +174,32 @@ async function main(): Promise<number> {
     console.log(USAGE);
     return 0;
   }
+  // 本地 home 里一般没有 electron/：先按共享 home 解析一次，选完 home 再钉住它，
+  // 否则第一次 --local 会额外下载 100MB+ 的 Electron。
+  const sharedHome = dshHomeDir();
+  const sharedElectron = resolveElectronPath();
+  const prepared = prepareHome({
+    options,
+    cwd: process.cwd(),
+    defaultHome: sharedHome,
+    sharedUserFile: configPathsFor(packageRoot, sharedHome).userFile,
+  });
+  // 宿主半侧的 userRoot、AI 密钥、日志、运行时状态都按 DSH_HOME 推导；
+  // 在这里改一次，独立模式的所有数据就都落在选中的目录里。
+  process.env.DSH_HOME = prepared.home;
+  if (!process.env.DSH_PET_ELECTRON_PATH && sharedElectron) process.env.DSH_PET_ELECTRON_PATH = sharedElectron;
   // 独立模式常常没有终端，日志必须同时落盘；插件会复用同一个 logger。
   const logger = createStandaloneLogger({ file: join(dshHomeDir(), 'dsh-pet', 'logs.txt') });
   // 纯模块没有 ctx.logger，靠默认出口落盘。
   setDefaultLogger(logger);
+  if (prepared.created) {
+    logger.info(
+      `本地数据目录已创建：${prepared.home}` +
+        (prepared.copiedFrom ? `（已复制现有配置 ${prepared.copiedFrom}）` : '（使用包内默认配置）'),
+    );
+  }
   if (options.check) return runCheck(logger);
-  await run(logger, options);
+  await run(logger, options, prepared.home, prepared.source);
   return 0;
 }
 
