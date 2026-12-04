@@ -9,6 +9,7 @@
 import { join } from 'node:path';
 
 import type { ConfigPaths } from '../host/config.ts';
+import { LOCAL_HOME_DIR_NAME } from './home.ts';
 import { DEFAULT_STANDALONE_PORT } from './server.ts';
 
 /** 解析后的命令行选项。 */
@@ -16,6 +17,10 @@ export interface CliOptions {
   port: number;
   check: boolean;
   help: boolean;
+  /** `--home` 指定的数据目录；缺省时按本地 home / 共享 home 的优先级自动选。 */
+  home?: string;
+  /** `--local`：强制用当前目录下的本地 home（首次会创建并复制一份配置）。 */
+  local: boolean;
 }
 
 /** --help 正文。 */
@@ -25,8 +30,13 @@ export const USAGE = `dsh-pet 独立模式（不需要 DSH）
 
 选项：
   --port <端口>   监听端口（默认 ${DEFAULT_STANDALONE_PORT}；被占用时自动向后顺延）
+  --home <目录>   数据目录（配置/日志/缓存都放这里）；缺省见下面的优先级
+  --local         用当前目录下的 ${LOCAL_HOME_DIR_NAME}（首次创建并复制一份现有配置）
   --check         只体检：打印配置来源、宠物清单与 Electron 状态，不启动窗口
   -h, --help      显示本帮助
+
+数据目录优先级：--home > --local > 当前目录已存在的 ${LOCAL_HOME_DIR_NAME} > $DSH_HOME（默认 ~/.dsh）。
+本地目录一旦建好就自动优先，所以第一次用 --local 之后直接启动也走本地，与 DSH 插件互不影响。
 
 说明：
   桌宠在独立模式下以「透明置顶小窗」运行；浏览器内浮层需要有 DSH 网页，独立模式不提供。
@@ -40,11 +50,19 @@ export const USAGE = `dsh-pet 独立模式（不需要 DSH）
  * @returns 选项，或带 error 的失败结果，由调用方打印用法并以 2 退出。
  */
 export function parseArgs(argv: string[]): { options: CliOptions } | { error: string } {
-  const options: CliOptions = { port: DEFAULT_STANDALONE_PORT, check: false, help: false };
+  const options: CliOptions = { port: DEFAULT_STANDALONE_PORT, check: false, help: false, local: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] ?? '';
     if (arg === '--check') {
       options.check = true;
+    } else if (arg === '--local') {
+      options.local = true;
+    } else if (arg === '--home' || arg.startsWith('--home=')) {
+      const raw = arg === '--home' ? String(argv[index + 1] ?? '') : arg.slice('--home='.length);
+      if (arg === '--home') index += 1;
+      const value = raw.trim();
+      if (!value) return { error: '--home 需要一个目录路径' };
+      options.home = value;
     } else if (arg === '-h' || arg === '--help') {
       options.help = true;
     } else if (arg === '--port' || arg.startsWith('--port=')) {
